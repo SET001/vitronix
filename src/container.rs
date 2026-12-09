@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dioxus::prelude::*;
-use dioxus_dnd_kit::prelude::{ConnectedLists, DragLayout, DraggableHandler, DraggableView, Droppable};
+use dioxus_dnd_kit::prelude::{ConnectedLists, DndContext, DragAxis, DragLayout, DraggableHandler, DraggableView, Droppable};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -93,11 +93,19 @@ impl PanelTemplateRegistry {
 	}
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub enum DisplayMode {
+	Tabbed,
+	#[default]
+	Stacked,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, Debug)]
 pub struct PanelParams {
 	pub name: String,
 	pub class: String,
 	pub dnd_enabled: bool,
+	pub display_mode: DisplayMode,
 	// id: ResourceId,
 	// pub display_mode: DisplayMode,
 	pub is_collapsed: Option<bool>,
@@ -206,6 +214,86 @@ pub fn Container(id: String, params: ContainerParams) -> Element {
 
 #[component]
 fn Panel(panel: PanelParams, panel_draggable: bool) -> Element {
+	match panel.display_mode {
+		DisplayMode::Tabbed => rsx! { PanelTabbed { panel, panel_draggable } },
+		DisplayMode::Stacked => rsx! { PanelStacked { panel, panel_draggable } },
+	}
+}
+
+#[component]
+fn PanelTabbed(panel: PanelParams, panel_draggable: bool) -> Element {
+	let mut layout_manager = use_context::<Signal<LayoutManager>>();
+	let panel_name = panel.name.clone();
+	let view_items: Signal<Vec<ViewDndItem>> = use_signal(|| {
+		panel
+			.views
+			.iter()
+			.cloned()
+			.map(|descriptor| ViewDndItem {
+				id: Uuid::new_v4().to_string(),
+				descriptor,
+			})
+			.collect()
+	});
+	let selected = use_signal(|| view_items.peek().first().map(|item| item.id.clone()));
+	let selected_id = use_memo(move || {
+		let items = view_items.read();
+		selected
+			.read()
+			.as_ref()
+			.filter(|id| items.iter().any(|item| &item.id == *id))
+			.cloned()
+			.or_else(|| items.first().map(|item| item.id.clone()))
+	});
+	let mut dnd_context = use_context::<DndContext<ViewDndItem>>();
+	dnd_context.render = use_callback(move |item: ViewDndItem| {
+		rsx! { ViewTab { item, selected, selected_id: selected_id(), draggable: true } }
+	});
+	use_context_provider(move || dnd_context);
+
+	use_effect(move || {
+		let views = view_items.read().iter().map(|item| item.descriptor.clone()).collect();
+		layout_manager.write().set_panel_views(&panel_name, views);
+	});
+
+	rsx! {
+		div { class: "{panel.class} panel panel-content flex flex-col min-h-0 min-w-0",
+			if panel_draggable {
+				div { class: "panel-drag-bar",
+					DraggableHandler::<PanelParams> { class: "panel-drag-handle cursor-grab select-none", item: panel.clone(), "⠿" }
+				}
+			}
+			if panel.dnd_enabled {
+				Droppable::<ViewDndItem> {
+					id: format!("panel-tabs-{}", panel.name),
+					class: "flex flex-row shrink-0 min-w-0 gap-2",
+					items: view_items,
+					axis: DragAxis::Horizontal,
+					layout: DragLayout::Relative,
+				}
+			} else {
+				div { class: "flex flex-row shrink-0 min-w-0 gap-2",
+					for item in view_items.read().iter() {
+						ViewTab {
+							item: item.clone(),
+							selected,
+							selected_id: selected_id(),
+							draggable: false,
+						}
+					}
+				}
+			}
+			div { class: "flex flex-col flex-1 min-h-0 min-w-0",
+				if let Some(item) = view_items.read().iter().find(|item| Some(item.id.as_str()) == selected_id().as_deref()) {
+					ViewBody { descriptor: item.descriptor.clone() }
+				}
+			}
+		}
+	}
+}
+
+#[component]
+fn PanelStacked(panel: PanelParams, panel_draggable: bool) -> Element {
 	let mut layout_manager = use_context::<Signal<LayoutManager>>();
 	let panel_name = panel.name.clone();
 	let view_items: Signal<Vec<ViewDndItem>> = use_signal(|| {
@@ -254,6 +342,27 @@ fn ViewDndContent(item: ViewDndItem) -> Element {
 		div { class: "view-entry",
 			DraggableHandler::<ViewDndItem> { class: "view-drag-handle cursor-grab select-none", item: item.clone(), "⠿" }
 			ViewBody { descriptor: item.descriptor }
+		}
+	}
+}
+
+#[component]
+fn ViewTab(item: ViewDndItem, selected: Signal<Option<String>>, selected_id: Option<String>, draggable: bool) -> Element {
+	let is_selected = selected_id.as_deref() == Some(item.id.as_str());
+	let id = item.id.clone();
+
+	rsx! {
+		div {
+			class: if is_selected { "view-tab tab-active" } else { "view-tab" },
+			onclick: move |_| selected.set(Some(id.clone())),
+			"{item.descriptor.template}"
+			if draggable {
+				DraggableHandler::<ViewDndItem> {
+					class: "view-tab-drag-handle cursor-grab select-none",
+					item: item.clone(),
+					"⠿"
+				}
+			}
 		}
 	}
 }
@@ -355,10 +464,8 @@ mod tests {
 	fn test_panel(name: &str) -> PanelParams {
 		PanelParams {
 			name: name.into(),
-			class: String::new(),
 			dnd_enabled: true,
-			is_collapsed: None,
-			views: Vec::new(),
+			..Default::default()
 		}
 	}
 }
