@@ -1,12 +1,18 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
+use std::collections::HashMap;
+
+use crate::container::{AppDndRoot, LayoutManager, PanelTemplateRegistry};
+use crate::resource::Resources;
 use crate::state::PersistentState;
+use crate::view::{View, ViewsRegistry};
 use crate::{
 	plugin::use_plugins,
 	runner::RunConfig,
 	state::{AppPersistentState, load_app_state, save_app_state},
 };
 use dioxus::{desktop::use_window, prelude::*};
+use dioxus_sdk_storage::{LocalStorage, use_storage};
 
 #[component]
 fn PluginHost(entry: fn() -> Element) -> Element {
@@ -30,7 +36,20 @@ pub fn App() -> Element {
 	let config: RunConfig = use_context::<RunConfig>();
 	let app_state = use_hook(|| load_app_state(&config.app_name));
 	let plugins = use_plugins(&config, &app_state);
+
+	use_context_provider(|| Signal::<Vec<View>>::new(vec![]));
 	use_context_provider(|| plugins);
+	// use_context_provider(|| ViewManager::default());
+	use_context_provider(|| Signal::new(Resources::new()));
+
+	use_context_provider(|| Signal::new(PanelTemplateRegistry::new()));
+	use_context_provider(|| Signal::new(ViewsRegistry::new()));
+
+	let storage_key = format!("{}_layout_manager", config.app_name);
+	info!("Using storage key: {}", storage_key);
+	let layout_manager = use_storage::<LocalStorage, LayoutManager>(storage_key, || LayoutManager::default());
+	info!("Layout manager initialized: {:?}", layout_manager.read());
+	use_context_provider(|| layout_manager);
 
 	use_effect(move || {
 		let state = plugins.read();
@@ -56,6 +75,8 @@ pub fn App() -> Element {
 	});
 	rsx! {
 		document::Stylesheet { href: asset!("/assets/styles.css") }
-		{(config.app)()}
+		AppDndRoot {
+			{(config.app)()}
+		}
 	}
 }
